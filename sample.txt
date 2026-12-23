@@ -1,0 +1,15 @@
+Q4 Cloud Migration & Serverless Optimization Report
+
+Overview
+Over the past quarter, the platform engineering team migrated three internal document-processing batch jobs from always-on EC2 instances to AWS Lambda and Amazon Step Functions. The primary goals were to eliminate idle compute charges, simplify operational maintenance, and prepare the pipeline for GenAI-powered summarization using Amazon Bedrock.
+
+Key Outcomes
+1. Cost Reduction: Monthly compute spend for the document jobs dropped from $1,420 to $410—a 71 percent reduction—because functions now run only when files arrive in Amazon S3.
+2. Latency & Throughput: Median processing time remained under 450 milliseconds for documents smaller than 5,000 tokens. During a peak test of 1,200 simultaneous uploads, Step Functions scaled automatically without dropping a single file.
+3. Reliability Improvements: Moving workflow state out of cron scripts into Step Functions introduced automatic retries with exponential backoff and clear visual debugging in the AWS Console. Failed files are now routed to CloudWatch logs with structured error metadata instead of failing silently.
+4. Security Posture: Every Lambda function uses a least-privilege IAM role restricted to specific S3 prefixes (`uploads/` and `summaries/`). Server-side encryption is enabled by default for all stored files.
+
+Open Risks & Next Steps
+- Very long PDFs (over 40 pages) still arrive as scanned images occasionally and will require Amazon Textract integration in Q1.
+- Prompt-injection testing revealed that uploaded reports could contain instruction-like text, so the team plans to pair XML delimiter escaping with Amazon Bedrock Guardrails before opening the tool to external customers.
+- Leadership approved a soft monthly budget alert at $300 and a hard throttling review at $500 to prevent unexpected GenAI token spikes during rollout.
