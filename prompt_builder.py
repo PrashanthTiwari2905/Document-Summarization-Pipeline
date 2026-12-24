@@ -580,7 +580,7 @@ def summarize_document(
 ) -> dict[str, Any]:
     """
     End-to-end summarization pipeline:
-    build prompt(s) -> call model with retries -> combine chunk summaries if needed.
+    build prompt(s) -> call model with retries -> combine chunk summaries in rounds if needed.
     """
     plan = build_summarization_prompt(document_text)
     if plan["prompt"] is None:
