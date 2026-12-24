@@ -2,8 +2,8 @@
 Part 2 (Option B): Dynamic Summarization Prompt Builder & Pipeline Runner.
 
 Takes raw document text and builds summarization prompts tailored to the
-document's length. Also handles edge cases (empty, tiny, very long, and
-oversized inputs), chunks documents larger than 5,000 tokens with overlap,
+document's length. Also handles edge cases (empty, tiny, and very long inputs;
+nothing is rejected for size), chunks documents larger than 5,000 tokens with overlap,
 guards against prompt injection, combines chunk summaries (map-reduce), and
 retries temporary errors with exponential backoff.
 
@@ -48,7 +48,6 @@ TINY_MAX_TOKENS = 40            # <= ~160 chars (a single sentence or short note
 SHORT_MAX_TOKENS = 500          # <= ~2,000 chars (~1 page)
 MEDIUM_MAX_TOKENS = 5_000       # <= ~20,000 chars (single-pass threshold in Part 1)
 LONG_MAX_TOKENS = 20_000        # <= ~80,000 chars (chunked into <= 5,000-token pieces)
-OVERSIZED_MIN_TOKENS = 100_000  # > ~400,000 chars (rejected to protect cost/latency)
 
 # Chunking settings for documents above the 5,000-token threshold.
 CHUNK_SIZE_TOKENS = 5_000
@@ -261,30 +260,6 @@ def build_summarization_prompt(document_text: str) -> dict[str, Any]:
             },
         }
 
-    # Edge case 2: Oversized document (above the hard safety limit).
-    if estimated_tokens > OVERSIZED_MIN_TOKENS:
-        return {
-            "prompt": None,
-            "chunk_prompts": [],
-            "reasoning": (
-                f"Classified as 'oversized' (~{estimated_tokens:,} tokens, "
-                f"{word_count:,} words), exceeding the safety limit of "
-                f"{OVERSIZED_MIN_TOKENS:,} tokens. Rejected before chunking "
-                "to prevent runaway Amazon Bedrock costs and timeouts; ask "
-                "the user to split or upload a smaller file."
-            ),
-            "category": "oversized",
-            "security_warnings": [],
-            "metadata": {
-                "char_count": char_count,
-                "word_count": word_count,
-                "estimated_tokens": estimated_tokens,
-                "chunk_count": 0,
-                "was_chunked": False,
-                "was_rejected": True,
-            },
-        }
-
     safe_text, security_warnings = sanitize_and_inspect(cleaned_text)
 
     if estimated_tokens <= TINY_MAX_TOKENS:
@@ -419,6 +394,23 @@ def build_combine_prompt(chunk_summaries: list[str]) -> str:
         "Do not repeat the same point twice and do not invent details.",
         safe_sections,
     )
+
+
+def group_summaries(summaries: list[str]) -> list[list[str]]:
+    """
+    Group neighbouring summaries into batches of about CHUNK_SIZE_TOKENS.
+    A batch takes at least two summaries, so every round makes progress.
+    """
+    groups: list[list[str]] = [[]]
+    size = 0
+    for summary in summaries:
+        tokens = estimate_tokens(summary)
+        if len(groups[-1]) >= 2 and size + tokens > CHUNK_SIZE_TOKENS:
+            groups.append([])
+            size = 0
+        groups[-1].append(summary)
+        size += tokens
+    return groups
 
 
 def _is_retryable_error(exc: Exception) -> bool:
@@ -633,33 +625,40 @@ def summarize_document(
             }
         chunk_summaries.append(res["output"])
 
-    # Reduce step: if chunked, merge all chunk summaries into one final summary.
-    if len(chunk_summaries) > 1:
-        combine_prompt = build_combine_prompt(chunk_summaries)
-        combined = call_with_retry(
-            operation=lambda: model_caller(combine_prompt),
-            max_retries=max_retries,
-            base_delay=base_delay,
-            sleep_fn=sleep_fn,
-        )
-        total_attempts += combined["attempts"]
-        all_errors.extend(combined["errors"])
+    # Reduce step: merge summaries in rounds, so that even a huge document
+    # never produces one oversized combine prompt.
+    summaries = chunk_summaries
+    while len(summaries) > 1:
+        merged: list[str] = []
+        for group in group_summaries(summaries):
+            if len(group) == 1:
+                merged.append(group[0])
+                continue
+            combine_prompt = build_combine_prompt(group)
+            combined = call_with_retry(
+                operation=lambda p=combine_prompt: model_caller(p),
+                max_retries=max_retries,
+                base_delay=base_delay,
+                sleep_fn=sleep_fn,
+            )
+            total_attempts += combined["attempts"]
+            all_errors.extend(combined["errors"])
 
-        if not combined["success"]:
-            return {
-                "success": False,
-                "summary": None,
-                "category": plan["category"],
-                "reasoning": plan["reasoning"],
-                "security_warnings": plan["security_warnings"],
-                "metadata": plan["metadata"],
-                "chunk_summaries": chunk_summaries,
-                "total_attempts": total_attempts,
-                "errors": all_errors + ["Failed while combining chunk summaries."],
-            }
-        final_summary = combined["output"]
-    else:
-        final_summary = chunk_summaries[0]
+            if not combined["success"]:
+                return {
+                    "success": False,
+                    "summary": None,
+                    "category": plan["category"],
+                    "reasoning": plan["reasoning"],
+                    "security_warnings": plan["security_warnings"],
+                    "metadata": plan["metadata"],
+                    "chunk_summaries": chunk_summaries,
+                    "total_attempts": total_attempts,
+                    "errors": all_errors + ["Failed while combining chunk summaries."],
+                }
+            merged.append(combined["output"])
+        summaries = merged
+    final_summary = summaries[0]
 
     return {
         "success": True,
@@ -739,13 +738,16 @@ def run_self_test() -> None:
     assert "3 to 4 concise bullet points" in very_long["prompt"]
     checks += 1
 
-    # 8. Oversized document (> 100k tokens) is rejected safely.
-    oversized = build_summarization_prompt(
-        "A" * ((OVERSIZED_MIN_TOKENS + 1_000) * CHARS_PER_TOKEN)
+    # 8. A huge document is chunked, not rejected, and merged in several rounds.
+    huge_text = "A" * (101_000 * CHARS_PER_TOKEN)
+    huge = build_summarization_prompt(huge_text)
+    assert huge["category"] == "very_long"
+    assert huge["metadata"]["was_rejected"] is False
+    huge_run = summarize_document(
+        huge_text, model_caller=lambda prompt: "x" * 4_000, sleep_fn=fake_sleep
     )
-    assert oversized["category"] == "oversized"
-    assert oversized["prompt"] is None
-    assert oversized["metadata"]["was_rejected"] is True
+    assert huge_run["success"] is True
+    assert huge_run["total_attempts"] > len(huge_run["chunk_summaries"]) + 1
     checks += 1
 
     # 9. Prompt-injection guard neutralizes closing tags and flags phrases.
@@ -858,7 +860,7 @@ def run_self_test() -> None:
         ("Medium", medium),
         ("Long", long_res),
         ("Very Long", very_long),
-        ("Oversized", oversized),
+        ("Huge", huge),
         ("Injection Attempt", guarded),
     ]:
         print(

@@ -47,13 +47,13 @@ AWS Step Functions coordinates the pipeline end to end: validate the file, check
 |                                                                   |
 |  [A] Lambda: Read & Validate Text                                 |
 |       - Skips empty/whitespace files                              |
-|       - Rejects oversized files (> 100,000 estimated tokens)      |
+|       - No size limit: large files are chunked, not rejected      |
 |       - Counts chars & estimates tokens (~4 chars/token)          |
 |                        |                                          |
 |                        v                                          |
 |  [B] Choice: Longer than 5,000 tokens?                            |
 |       |                           |                               |
-|       | No (<= 5,000 tokens)      | Yes (5,001-100,000 tokens)    |
+|       | No (<= 5,000 tokens)      | Yes (over 5,000 tokens)       |
 |       v                           v                               |
 |  [C1] Single-pass prompt     [C2] Split into 5,000-token chunks   |
 |       (tiny / short / medium)     (200-token overlap)             |
@@ -94,7 +94,7 @@ AWS Step Functions coordinates the pipeline end to end: validate the file, check
                            +------------------+
 ```
 
-On unrecoverable errors (e.g., oversized file or exhausted retries), Step Functions catches the failure, logs the details to **Amazon CloudWatch** (design only), and notifies the caller rather than failing silently.
+On unrecoverable errors (e.g., exhausted retries), Step Functions catches the failure, logs the details to **Amazon CloudWatch** (design only), and notifies the caller rather than failing silently.
 
 ---
 
@@ -124,5 +124,5 @@ Why it fits document summarization well:
 
 ### Trade-off 3: Chunking Large Documents vs. Single-Pass Full-Document Call
 - **Options:** Send an entire long document in one Bedrock prompt (simpler code, leverages Haiku 5.5's 1M-token context window), or split documents over 5,000 tokens into chunks and summarize them in a map-reduce flow.
-- **Decision:** **Single pass up to 5,000 tokens; chunk 5,001–100,000 tokens into 5,000-token chunks (200-token overlap); reject over 100,000 tokens.**
-- **Why:** A single pass is simpler and cheaper for short documents because there is no extra "combine" call. Once a document exceeds 5,000 tokens, chunking keeps each Bedrock call smaller, easier to retry (`max_retries=3` with 1s, 2s, 4s backoff on transient errors only; parallel in Step Functions [design only], sequential in `prompt_builder.py`), and reduces the risk of missing details buried in the middle—while rejecting inputs over 100,000 tokens protects against runaway cost and timeouts.
+- **Decision:** **Single pass up to 5,000 tokens; above that, split into 5,000-token chunks (200-token overlap) and merge the summaries in rounds. No document is rejected for its size.**
+- **Why:** A single pass is simpler and cheaper for short documents. Chunking keeps every model call small and easy to retry, and merging in rounds stops the combine step from growing too large. The cost is that very large documents need more calls, so time and spend grow with size; a per-user budget or alert would be needed in production (design only). Chunks run one at a time in `prompt_builder.py`; parallel processing with Step Functions is design only.
