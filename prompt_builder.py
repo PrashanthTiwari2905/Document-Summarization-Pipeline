@@ -917,7 +917,11 @@ def main(argv: list[str] | None = None) -> int:
         print(f"Error: File not found: {file_path}", file=sys.stderr)
         return 1
 
-    text = file_path.read_text(encoding="utf-8")
+    try:
+        text = file_path.read_text(encoding="utf-8")
+    except UnicodeDecodeError:
+        print(f"Error: {file_path} is not a UTF-8 text file.", file=sys.stderr)
+        return 1
 
     if args.live:
         print(f"Mode     : LIVE (Amazon Bedrock {BEDROCK_MODEL_ID} in {BEDROCK_REGION})")
