@@ -115,7 +115,7 @@ Why it fits document summarization well:
 ### Trade-off 1: Asynchronous Event-Driven Processing vs. Real-Time Synchronous API
 - **Options:** Return the summary immediately while the user waits on an HTTP request (synchronous), or trigger a background workflow via S3 + Step Functions (design only) and deliver the result when ready (asynchronous).
 - **Decision:** **Asynchronous processing.**
-- **Why:** Summarizing long documents can take several seconds to over a minute, which risks API Gateway timeouts (29s hard limit) and poor user experience. An event-driven async pipeline handles spikes smoothly, lets us retry transient Bedrock throttling without failing the user's request, and avoids paying for idle waiting time.
+- **Why:** Summarizing long documents can take several seconds to over a minute, which risks API Gateway's default 29-second timeout and a poor user experience. An event-driven async pipeline handles spikes smoothly, lets us retry transient Bedrock throttling without failing the user's request, and avoids paying for idle waiting time.
 
 ### Trade-off 2: Smaller/Faster Model (Claude Haiku 5.5) vs. Larger/More Capable Model (Sonnet / Opus)
 - **Options:** Default to a fast, inexpensive model like Haiku 5.5, or use a larger, higher-cost model like Sonnet or Opus for maximum reasoning depth.
