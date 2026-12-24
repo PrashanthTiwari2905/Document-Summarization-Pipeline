@@ -348,8 +348,9 @@ def build_summarization_prompt(document_text: str) -> dict[str, Any]:
             reasoning = (
                 f"Classified as 'long' (~{estimated_tokens:,} tokens, {word_count:,} words). "
                 f"Exceeds the 5,000-token threshold from architecture.md, so it was split "
-                f"into {total_chunks} overlapping chunks (~{CHUNK_OVERLAP_TOKENS}-token overlap) "
-                "for parallel map-reduce summarization in Step Functions."
+                f"into {total_chunks} overlapping chunks (~{CHUNK_OVERLAP_TOKENS}-token overlap). "
+                "Chunks are processed one at a time locally; parallel processing with "
+                "Step Functions is design only."
             )
         else:
             category = "very_long"
@@ -358,7 +359,9 @@ def build_summarization_prompt(document_text: str) -> dict[str, Any]:
                 f"Classified as 'very_long' (~{estimated_tokens:,} tokens, {word_count:,} words). "
                 f"Split into {total_chunks} overlapping chunks (~{CHUNK_OVERLAP_TOKENS}-token "
                 "overlap) with a tighter bullet cap per chunk so the combined final summary "
-                "stays concise, affordable, and avoids losing middle-section details."
+                "stays concise, affordable, and avoids losing middle-section details. "
+                "Chunks are processed one at a time locally; parallel processing with "
+                "Step Functions is design only."
             )
 
         chunk_prompts = [
